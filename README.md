@@ -31,8 +31,8 @@ Voor 24/7 draaien kun je in Replit een **Reserved VM** met **Background worker**
 
 ## Markt in Discord
 
-- **`/markt kanaal`** plaatst één overzichtsbericht in het gekozen kanaal en stuurt nieuwe trademeldingen naar dat kanaal. De bot werkt hetzelfde overzichtsbericht bij als de totalen of koers veranderen. Bij een kanaalwijziging krijgt het nieuwe kanaal een eigen overzicht.
-- **`/markt overzicht`** geeft je in het ingestelde kanaal een persoonlijk exemplaar van het actuele overzicht met grafiek. Je ziet het nettoresultaat, totale winst, totaal verlies en aantallen winstgevende, verliesgevende en quitte trades.
+- **`/markt kanaal`** plaatst een overzichtsbericht in het gekozen kanaal en stuurt nieuwe trademeldingen naar dat kanaal. Zolang de bot draait, werkt hij het vaste overzicht ongeveer iedere minuut bij, ook zonder nieuwe trades. De embed toont wanneer dit voor het laatst is gebeurd. Als het bericht is verwijderd, maakt de bot het opnieuw aan in hetzelfde kanaal.
+- **`/markt overzicht`** geeft je in het ingestelde kanaal een persoonlijke momentopname met grafiek en een link naar het vaste overzicht. Het commando probeert het vaste bericht ook meteen bij te werken.
 - **`/markt grafiek`** geeft je alleen de grafiek van het cumulatieve SOL-resultaat, over maximaal de laatste 30 dagen. De tijdas gebruikt UTC. De bot groepeert resultaten per kwartier en gebruikt het laatst gemeten saldo van dat kwartier. Bij een upgrade begint de grafiek met het al bekende totaal, omdat de vorige versie alleen totalen bewaarde.
 - De totalen beginnen bij de eerste start van de versie met **Markt**. De bot telt alleen trades met een berekenbaar gerealiseerd SOL-resultaat mee. De eurobedragen zijn een actuele waardering van die SOL-totalen. De bot haalt de SOL/EUR-spotkoers op bij Coinbase, met maximaal één aanvraag per minuut. Het overzicht toont wanneer de koers is opgehaald. Bij een storing toont de bot maximaal tien minuten de laatst bekende koers en blijft hij SOL-bedragen tonen. [Coinbase-spotkoers](https://docs.cdp.coinbase.com/coinbase-business/track-apis/prices#get-spot-price)
 

@@ -4,7 +4,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { loadConfig } from './config.js';
 import { createDiscord, createSolana } from './clients.js';
 import { runGateway } from './gateway.js';
-import { emptyTotals, marketCommand, openMarket } from './market.js';
+import { emptyTotals, marketCommand, openMarket, runMarketRefresh } from './market.js';
 import { createPriceFeed } from './prices.js';
 import { openSubscriptions, subscriptionCommands } from './subscriptions.js';
 import { openWatcher } from './watcher.js';
@@ -69,6 +69,7 @@ async function main() {
     process.exitCode = 1;
     stop.abort();
   });
+  const marketRefresh = runMarketRefresh(market, stop.signal);
   console.log(`Wallet: ${config.wallet} · ${subscriptions.recipients().length} DM-ontvanger(s)`);
   let watcher;
   let errors = 0;
@@ -78,7 +79,6 @@ async function main() {
         channelIds: market.channelIds, getQuote, getRecipients: subscriptions.recipients,
       });
       await watcher.poll();
-      await market.refresh(await getTotals());
       errors = 0;
     } catch (error) {
       // Herlees de laatst opgeslagen status, ook als de vorige schrijfactie mislukte.
@@ -91,7 +91,7 @@ async function main() {
       if (error.name !== 'AbortError') throw error;
     });
   }
-  await gateway;
+  await Promise.all([gateway, marketRefresh]);
 }
 
 main().catch(error => {

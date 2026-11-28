@@ -1,4 +1,5 @@
 import { readFile } from 'node:fs/promises';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { renderChart } from './chart.js';
 import { formatAmount } from './embeds.js';
 import { describeQuote, formatEur } from './prices.js';
@@ -9,7 +10,7 @@ const CHANNEL_TYPES = [0, 5]; // Tekst- en aankondigingskanalen.
 const MANAGE_GUILD = 1n << 5n;
 const ADMINISTRATOR = 1n << 3n;
 const EPHEMERAL = 64;
-const HOUR = 3600000;
+const REFRESH_MS = 60000;
 
 export const marketCommand = {
   name: 'markt',
@@ -47,7 +48,7 @@ export function recordResult(totals, pnl, time = Date.now()) {
   recordHistory(totals, time);
 }
 
-export function marketEmbed(totals, quote) {
+export function marketEmbed(totals, quote, updatedAt = Date.now()) {
   const gains = BigInt(totals.gains);
   const losses = BigInt(totals.losses);
   const net = gains + losses;
@@ -55,7 +56,7 @@ export function marketEmbed(totals, quote) {
   return {
     title: '📊 Markt · gerealiseerd resultaat',
     color: net > 0n ? 0x2ecc71 : net < 0n ? 0xe74c3c : 0x5865f2,
-    description: `Bijgehouden sinds <t:${Math.floor(totals.since / 1000)}:d>. Eurobedragen gebruiken de getoonde SOL/EUR-koers.`,
+    description: `Bijgehouden sinds <t:${Math.floor(totals.since / 1000)}:d>. Bijgewerkt <t:${Math.floor(updatedAt / 1000)}:R>.`,
     fields: [
       { name: 'Nettoresultaat', value: amount(net), inline: true },
       { name: 'Totale winst', value: amount(gains), inline: true },
@@ -75,9 +76,9 @@ export async function openMarket(path, discord, getTotals, getQuote, log = conso
     if (error.code !== 'ENOENT') throw error;
   }
   let queue = Promise.resolve();
-  let cacheKey;
   const retryAfter = new Map();
   const reportedError = new Set();
+  const active = new Set();
 
   function serialize(action) {
     const next = queue.then(action);
@@ -88,48 +89,49 @@ export async function openMarket(path, discord, getTotals, getQuote, log = conso
     return marketEmbed(totals ?? await getTotals(), await getQuote());
   }
 
-  function setChannel(guildId, channelId) {
-    return serialize(async () => {
-      const embed = await snapshot();
-      let messageId = guilds[guildId]?.channelId === channelId ? guilds[guildId].messageId : undefined;
-      if (messageId) {
-        try {
-          await discord.editChannel(channelId, messageId, embed);
-        } catch (error) {
-          if (error.code !== 10008) throw error;
-          messageId = undefined;
-        }
+  async function writeOverview(guildId, channelId, embed) {
+    const current = guilds[guildId];
+    let messageId = current?.channelId === channelId ? current.messageId : undefined;
+    if (messageId) {
+      try {
+        await discord.editChannel(channelId, messageId, embed);
+      } catch (error) {
+        if (error.code !== 10008) throw error;
+        messageId = undefined;
       }
-      messageId ??= (await discord.sendChannel(channelId, embed)).id;
+    }
+    messageId ??= (await discord.sendChannel(channelId, embed)).id;
+    if (current?.channelId !== channelId || current?.messageId !== messageId) {
       const next = { ...guilds, [guildId]: { channelId, messageId } };
       await saveJson(path, next);
       guilds = next;
-      cacheKey = undefined;
-      retryAfter.delete(guildId);
-      reportedError.delete(guildId);
-      return messageId;
-    });
+    }
+    retryAfter.delete(guildId);
+    reportedError.delete(guildId);
+    return messageId;
   }
 
-  async function refresh(totals) {
+  function setChannel(guildId, channelId, totals) {
+    return serialize(async () => writeOverview(guildId, channelId, await snapshot(totals)));
+  }
+
+  async function refresh() {
     if (!Object.keys(guilds).length) return;
     return serialize(async () => {
-      const embed = await snapshot(totals);
-      const key = JSON.stringify(embed);
       const now = Date.now();
-      const retryDue = [...retryAfter.values()].some(time => time <= now);
-      if (key === cacheKey && !retryDue) return;
-      cacheKey = key;
-      for (const [guildId, { channelId, messageId }] of Object.entries(guilds)) {
-        if ((retryAfter.get(guildId) ?? 0) > now) continue;
+      const due = Object.entries(guilds).filter(([guildId]) => (retryAfter.get(guildId) ?? 0) <= now);
+      if (!due.length) return;
+      const embed = await snapshot();
+      for (const [guildId, { channelId }] of due) {
         try {
-          await discord.editChannel(channelId, messageId, embed);
-          retryAfter.delete(guildId);
-          reportedError.delete(guildId);
+          await writeOverview(guildId, channelId, embed);
+          if (!active.has(guildId)) log.log(`Marktoverzicht bijgewerkt in Discord-kanaal ${channelId}.`);
+          active.add(guildId);
         } catch (error) {
           if (!reportedError.has(guildId)) log.warn(`Marktoverzicht in kanaal ${channelId}: ${error.message}. Kies zo nodig opnieuw /markt kanaal.`);
           reportedError.add(guildId);
-          retryAfter.set(guildId, now + ([403, 404].includes(error.status) ? HOUR : 60000));
+          active.delete(guildId);
+          retryAfter.set(guildId, now + ([403, 404].includes(error.status) ? 5 * REFRESH_MS : REFRESH_MS));
         }
       }
     });
@@ -177,7 +179,23 @@ export async function openMarket(path, discord, getTotals, getQuote, log = conso
           }
         : await snapshot(totals);
       embed.image = { url: `attachment://${graph.name}` };
-      return await discord.editInteraction(event, { embeds: [embed] }, graph);
+      const data = { embeds: [embed] };
+      if (option?.name === 'overzicht') {
+        let live = selected;
+        try {
+          live = await serialize(async () => {
+            const current = guilds[event.guild_id];
+            if (current.channelId !== selected.channelId) return current;
+            const messageId = await writeOverview(event.guild_id, current.channelId, await snapshot(totals));
+            return { ...current, messageId };
+          });
+        } catch (error) {
+          log.warn(`Live marktoverzicht kon niet worden bijgewerkt: ${error.message}`);
+        }
+        const url = `https://discord.com/channels/${event.guild_id}/${live.channelId}/${live.messageId}`;
+        data.content = `Dit is een momentopname. [Open het automatisch bijgewerkte overzicht](${url}).`;
+      }
+      return await discord.editInteraction(event, data, graph);
     } catch (error) {
       log.warn(`/markt: ${error.message}`);
       const content = error.status === 403
@@ -192,4 +210,19 @@ export async function openMarket(path, discord, getTotals, getQuote, log = conso
     refresh,
     interaction,
   };
+}
+
+export async function runMarketRefresh(market, signal, { interval = REFRESH_MS, log = console } = {}) {
+  while (!signal.aborted) {
+    try {
+      await market.refresh();
+    } catch (error) {
+      log.warn(`Marktoverzicht kon niet worden ververst: ${error.message}`);
+    }
+    try {
+      await sleep(interval, undefined, { signal });
+    } catch (error) {
+      if (error.name !== 'AbortError') throw error;
+    }
+  }
 }
