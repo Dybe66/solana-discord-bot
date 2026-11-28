@@ -1,7 +1,9 @@
 import { readFile } from 'node:fs/promises';
+import { renderChart } from './chart.js';
 import { formatAmount } from './embeds.js';
 import { describeQuote, formatEur } from './prices.js';
 import { saveJson } from './state.js';
+import { recordHistory, startHistory } from './timeline.js';
 
 const CHANNEL_TYPES = [0, 5]; // Tekst- en aankondigingskanalen.
 const MANAGE_GUILD = 1n << 5n;
@@ -23,14 +25,16 @@ export const marketCommand = {
       }],
     },
     { type: 1, name: 'overzicht', description: 'Bekijk de gerealiseerde winst en het verlies.' },
+    { type: 1, name: 'grafiek', description: 'Bekijk het cumulatieve resultaat in SOL over de tijd.' },
   ],
 };
 
 export function emptyTotals(since = Date.now()) {
-  return { since, gains: '0', losses: '0', wins: 0, lossesCount: 0, even: 0 };
+  return { since, gains: '0', losses: '0', wins: 0, lossesCount: 0, even: 0, history: [[since, '0']] };
 }
 
-export function recordResult(totals, pnl) {
+export function recordResult(totals, pnl, time = Date.now()) {
+  startHistory(totals, time);
   if (pnl > 0n) {
     totals.gains = String(BigInt(totals.gains) + pnl);
     totals.wins++;
@@ -40,6 +44,7 @@ export function recordResult(totals, pnl) {
   } else {
     totals.even++;
   }
+  recordHistory(totals, time);
 }
 
 export function marketEmbed(totals, quote) {
@@ -158,7 +163,21 @@ export async function openMarket(path, discord, getTotals, getQuote, log = conso
       if ((event.channel_id ?? event.channel?.id) !== selected.channelId) {
         return await discord.editInteraction(event, { content: `Bekijk het marktoverzicht in <#${selected.channelId}>.` });
       }
-      return await discord.editInteraction(event, { embeds: [await snapshot()] });
+      const totals = await getTotals();
+      const graph = {
+        name: 'markt.png',
+        description: 'Het cumulatieve gerealiseerde resultaat in SOL, met tijd op de horizontale as in UTC.',
+        bytes: renderChart(totals),
+      };
+      const embed = option?.name === 'grafiek'
+        ? {
+            title: '📈 Markt · resultaat over tijd',
+            color: 0x5865f2,
+            description: 'Cumulatief resultaat in SOL over maximaal 30 dagen. De tijdas gebruikt UTC.',
+          }
+        : await snapshot(totals);
+      embed.image = { url: `attachment://${graph.name}` };
+      return await discord.editInteraction(event, { embeds: [embed] }, graph);
     } catch (error) {
       log.warn(`/markt: ${error.message}`);
       const content = error.status === 403

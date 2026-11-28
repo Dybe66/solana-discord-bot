@@ -2,12 +2,13 @@ import { readFile } from 'node:fs/promises';
 import { createEmbed } from './embeds.js';
 import { emptyTotals, recordResult } from './market.js';
 import { saveJson } from './state.js';
+import { startHistory } from './timeline.js';
 import { evaluateTrade } from './trades.js';
 
 const PAGE_SIZE = 100;
 
 export async function openWatcher({ wallet, stateFile, recipients }, solana, discord, {
-  log = console, channelIds = () => [], getQuote = async () => null,
+  log = console, channelIds = () => [], getQuote = async () => null, getRecipients = () => recipients,
 } = {}) {
   let state;
   try {
@@ -23,8 +24,9 @@ export async function openWatcher({ wallet, stateFile, recipients }, solana, dis
     await save();
     log.log('Startpunt vastgelegd. De bot volgt nieuwe transacties.');
   }
-  if (!state.totals) {
-    state.totals = emptyTotals();
+  if (!state.totals?.history) {
+    state.totals ??= emptyTotals();
+    startHistory(state.totals);
     await save();
   }
 
@@ -38,12 +40,12 @@ export async function openWatcher({ wallet, stateFile, recipients }, solana, dis
     const channels = state.pending.channels ?? [];
     let retryError;
     const destinations = [
-      { pending: users, enabled: recipients, send: discord.send, label: 'DM' },
-      { pending: channels, enabled: channelIds(), send: discord.sendChannel, label: 'Kanaalmelding' },
+      { pending: users, enabled: getRecipients, send: discord.send, label: 'DM' },
+      { pending: channels, enabled: channelIds, send: discord.sendChannel, label: 'Kanaalmelding' },
     ];
     for (const { pending, enabled, send, label } of destinations) {
       for (const id of [...pending]) {
-        if (enabled.includes(id)) {
+        if (enabled().includes(id)) {
           try {
             await send(id, embed, signature);
             log.log(`${label} verstuurd · ${id} · ${signature}`);
@@ -91,14 +93,18 @@ export async function openWatcher({ wallet, stateFile, recipients }, solana, dis
         if (!tx) throw new Error(`Transactiedetails nog onbeschikbaar voor ${entry.signature}.`);
         const trade = evaluateTrade(tx, wallet, state.positions);
         if (trade) {
-          if (trade.pnl !== undefined) recordResult(state.totals, trade.pnl);
+          if (trade.pnl !== undefined) {
+            const time = Number.isFinite(entry.blockTime) ? entry.blockTime * 1000 : Date.now();
+            recordResult(state.totals, trade.pnl, time);
+          }
           const channels = channelIds();
-          if (recipients.length || channels.length) {
+          const users = getRecipients();
+          if (users.length || channels.length) {
             const quote = trade.pnl !== undefined ? await getQuote() : null;
             state.pending = {
               signature: entry.signature,
               embed: createEmbed(trade, entry, wallet, state.lastLines, quote),
-              users: [...recipients], channels,
+              users: [...users], channels,
             };
           }
         }

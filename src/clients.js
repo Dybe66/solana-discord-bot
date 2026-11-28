@@ -10,14 +10,15 @@ export class HttpError extends Error {
 }
 
 async function request(service, url, { headers, body, method = body === undefined ? 'GET' : 'POST' }) {
+  const form = body instanceof FormData;
   for (let attempt = 0; ; attempt++) {
     let response;
     try {
       response = await fetch(url, {
         method,
         redirect: 'error',
-        headers: { 'Content-Type': 'application/json', ...headers },
-        body: body === undefined ? undefined : JSON.stringify(body),
+        headers: form ? headers : { 'Content-Type': 'application/json', ...headers },
+        body: body === undefined || form ? body : JSON.stringify(body),
         signal: AbortSignal.timeout(15000),
       });
     } catch {
@@ -34,6 +35,16 @@ async function request(service, url, { headers, body, method = body === undefine
     if (!Number.isFinite(seconds) || seconds > 60) throw new HttpError(service, 429);
     await sleep(Math.max(250, Math.ceil(seconds * 1000)));
   }
+}
+
+function interactionPayload(data, file) {
+  const payload = { allowed_mentions: { parse: [] }, ...data };
+  if (!file) return payload;
+  const form = new FormData();
+  payload.attachments = [{ id: 0, filename: file.name, description: file.description }];
+  form.set('payload_json', JSON.stringify(payload));
+  form.set('files[0]', new Blob([file.bytes], { type: 'image/png' }), file.name);
+  return form;
 }
 
 export function createSolana(url, wallet) {
@@ -76,9 +87,9 @@ export function createDiscord(token) {
     editChannel: (channel, message, embed) => api(`/channels/${channel}/messages/${message}`, payload(embed), 'PATCH'),
     interactionResponse: (interaction, type, data) =>
       api(`/interactions/${interaction.id}/${interaction.token}/callback`, { type, data }, 'POST', false),
-    editInteraction: (interaction, data) =>
+    editInteraction: (interaction, data, file) =>
       api(`/webhooks/${interaction.application_id}/${interaction.token}/messages/@original`,
-        { allowed_mentions: { parse: [] }, ...data }, 'PATCH', false),
+        interactionPayload(data, file), 'PATCH', false),
     async send(userId, embed, deliveryKey) {
       let channel = channels.get(userId);
       if (!channel) {

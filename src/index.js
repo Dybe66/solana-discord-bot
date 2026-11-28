@@ -6,6 +6,7 @@ import { createDiscord, createSolana } from './clients.js';
 import { runGateway } from './gateway.js';
 import { emptyTotals, marketCommand, openMarket } from './market.js';
 import { createPriceFeed } from './prices.js';
+import { openSubscriptions, subscriptionCommands } from './subscriptions.js';
 import { openWatcher } from './watcher.js';
 
 async function main() {
@@ -16,12 +17,14 @@ async function main() {
   const discord = createDiscord(config.token);
   const identity = await discord.identify();
   console.log(`Discord-bot: ${identity.username}`);
+  const subscriptions = await openSubscriptions(`${config.stateFile}.dm.json`, config.recipients, discord);
 
   if (process.argv.includes('--test-dm')) {
-    if (!config.recipients.length) throw new Error('Stel DISCORD_USER_IDS in om een test-DM te versturen.');
+    const recipients = subscriptions.recipients();
+    if (!recipients.length) throw new Error('Er zijn geen DM-ontvangers. Gebruik /subscribe in Discord of stel DISCORD_USER_IDS in.');
     const key = randomUUID();
     let failed = false;
-    for (const user of config.recipients) {
+    for (const user of recipients) {
       try {
         await discord.send(user, {
           title: '✅ Testmelding · Solana-wallet',
@@ -57,18 +60,23 @@ async function main() {
     }
   };
   const market = await openMarket(`${config.stateFile}.market.json`, discord, getTotals, getQuote);
-  await discord.registerCommand(identity.id, marketCommand);
-  const gateway = runGateway(discord, config.token, market.interaction, stop.signal).catch(error => {
+  await Promise.all([marketCommand, ...subscriptionCommands].map(command => discord.registerCommand(identity.id, command)));
+  const interaction = async event => {
+    if (!await subscriptions.interaction(event)) await market.interaction(event);
+  };
+  const gateway = runGateway(discord, config.token, interaction, stop.signal).catch(error => {
     console.error(error.message);
     process.exitCode = 1;
     stop.abort();
   });
-  console.log(`Wallet: ${config.wallet} · ${config.recipients.length} DM-ontvanger(s)`);
+  console.log(`Wallet: ${config.wallet} · ${subscriptions.recipients().length} DM-ontvanger(s)`);
   let watcher;
   let errors = 0;
   while (!stop.signal.aborted) {
     try {
-      watcher ??= await openWatcher(config, solana, discord, { channelIds: market.channelIds, getQuote });
+      watcher ??= await openWatcher(config, solana, discord, {
+        channelIds: market.channelIds, getQuote, getRecipients: subscriptions.recipients,
+      });
       await watcher.poll();
       await market.refresh(await getTotals());
       errors = 0;
