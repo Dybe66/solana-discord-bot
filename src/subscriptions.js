@@ -3,8 +3,8 @@ import { saveJson } from './state.js';
 
 const ephemeral = 64;
 const descriptions = {
-  subscribe: 'Ontvang meldingen over nieuwe trades via Discord-DM.',
-  unsubscribe: 'Stop de persoonlijke DM-meldingen over trades.',
+  'dm-aan': 'Ontvang meldingen over nieuwe trades via Discord-DM.',
+  'dm-uit': 'Stop de persoonlijke DM-meldingen over trades.',
 };
 
 export const subscriptionCommands = Object.entries(descriptions).map(([name, description]) => ({
@@ -36,14 +36,14 @@ export async function openSubscriptions(path, configuredUsers, discord, log = co
     const user = event.member?.user?.id;
     if (event.type !== 2 || !event.guild_id || !user || !Object.hasOwn(descriptions, name)) return false;
 
-    const enabled = name === 'subscribe';
+    const enabled = name === 'dm-aan';
     await discord.interactionResponse(event, 5, { flags: ephemeral });
     let content;
     try {
       await setPreference(user, enabled);
       content = enabled
-        ? 'Je ontvangt voortaan trade-meldingen via DM. Gebruik `/unsubscribe` om te stoppen.'
-        : 'Je DM-meldingen staan uit. Gebruik `/subscribe` om ze weer aan te zetten.';
+        ? 'Je ontvangt voortaan trade-meldingen via DM. Gebruik `/dm-uit` om te stoppen.'
+        : 'Je DM-meldingen staan uit. Gebruik `/dm-aan` om ze weer aan te zetten.';
     } catch (error) {
       log.error(`DM-voorkeur kon niet worden opgeslagen: ${error.message}`);
       content = 'Je DM-voorkeur kon niet worden opgeslagen. Probeer het opnieuw.';

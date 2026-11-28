@@ -50,7 +50,7 @@ function connect(url, token, session, onInteraction, signal, log) {
           if (t === 'READY' || t === 'RESUMED') {
             ready = true;
             clearTimeout(timeout);
-            log.log('Discord Gateway verbonden. /markt is beschikbaar.');
+            log.log('Discord Gateway verbonden. /setup en de andere slashcommando’s zijn beschikbaar.');
           }
           if (t === 'INTERACTION_CREATE') {
             Promise.resolve().then(() => onInteraction(d)).catch(error => log.error(error.message));

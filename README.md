@@ -1,6 +1,6 @@
 # Solana-walletmeldingen in Discord
 
-Deze Node.js-bot volgt een door jou opgegeven wallet op Solana mainnet. Elke herkende swap kan een melding krijgen in het ingestelde Discord-kanaal en per DM. De embed toont de netto SOL-beweging, de betaalde netwerkfee, beschikbare tokenbewegingen en een link naar Solscan. Bij een berekenbaar resultaat staan het bedrag in SOL en de omgerekende waarde in euro erbij. Per uitkomst wisselt de tekst.
+Deze Node.js-bot volgt een door jou opgegeven wallet op Solana mainnet. Discord krijgt aparte kanalen voor live transacties, tradingresultaten met grafiek en samenvattingen per halfuur. Herkende swaps kunnen ook per DM worden verstuurd. Bij een berekenbaar resultaat toont de bot het bedrag in SOL en de omgerekende waarde in euro.
 
 > 🚀 **GROENE CANDLE. RODE LOPER.**  
 > BEL NASA. Deze trade is door het dak, door de dampkring en onderweg naar Jupiter.
@@ -11,10 +11,10 @@ Deze Node.js-bot volgt een door jou opgegeven wallet op Solana mainnet. Elke her
 ## Starten in Replit
 
 1. Maak een project met Node.js 22 of hoger. Pak de zip uit en upload de bestanden naar de hoofdmap van dat project. Houd de map `src` intact. Het verborgen bestand `.replit` stelt **Run** in op `npm start`. Je kunt `npm start` ook rechtstreeks in de Shell uitvoeren.
-2. Maak in het [Discord Developer Portal](https://discord.com/developers/applications) een application met een bot. Kopieer het token via **Bot**. Gebruik **Installation → Guild Install** met de scopes `bot` en `applications.commands` en installeer de bot op je server. Voor het aankondigingskanaal heeft de bot **Kanaal bekijken**, **Berichten verzenden** en **Links insluiten** nodig. Laat **Interactions Endpoint URL** leeg zodat Discord slash commands via de Gateway levert. Er zijn geen privileged intents nodig.
-3. Vul in Replit onder **Tools → Secrets** het bottoken en je eigen Solana-walletadres in. Mensen kunnen zich zelf inschrijven voor DM’s met `/subscribe`. Je kunt ook alvast ontvangers instellen met `DISCORD_USER_IDS`. Voor een gebruikers-ID klik je in Discord met rechts op de ontvanger en kies je **Copy User ID** nadat je **Developer Mode** hebt aangezet.
+2. Maak in het [Discord Developer Portal](https://discord.com/developers/applications) een application met een bot. Kopieer het token via **Bot**. Gebruik **Installation → Guild Install** met de scopes `bot` en `applications.commands`. Geef de bot **Kanalen beheren**, **Kanaal bekijken**, **Berichten verzenden**, **Links insluiten** en **Bestanden bijvoegen** en installeer hem op je server. Laat **Interactions Endpoint URL** leeg zodat Discord slashcommando’s via de Gateway levert.
+3. Vul in Replit onder **Tools → Secrets** het bottoken en je eigen Solana-walletadres in. Mensen kunnen zich zelf inschrijven voor DM’s met `/dm-aan`. Je kunt ook ontvangers instellen met `DISCORD_USER_IDS`. Voor een gebruikers-ID klik je in Discord met rechts op de ontvanger en kies je **Copy User ID** nadat je **Developer Mode** hebt aangezet.
 4. Start de bot via **Run** of `npm start`. De bot volgt nieuwe, gefinaliseerde transacties vanaf het eerste startpunt. Voer optioneel `npm run test-dm` uit in de Replit Shell. De bot en iedere DM-ontvanger moeten een server delen waarop de ontvanger DM’s toestaat.
-5. Typ in Discord `/markt kanaal` en kies een tekst- of aankondigingskanaal. Hiervoor heb je **Server beheren** nodig. Als `/markt` direct na de eerste start nog ontbreekt, herlaad Discord en geef de registratie even tijd.
+5. Typ in Discord `/setup` met een account dat **Server beheren** heeft. De bot maakt de drie kanalen aan en plaatst het live overzicht met grafiek. Bij een tweede `/setup` hergebruikt hij de bestaande kanalen. Als het commando nog ontbreekt, herlaad Discord en geef de registratie even tijd.
 
 | Replit Secret | Waarde |
 | --- | --- |
@@ -29,17 +29,17 @@ Voor lokaal gebruik kun je `.env.example` kopiëren naar `.env` en invullen. Zet
 
 Voor 24/7 draaien kun je in Replit een **Reserved VM** met **Background worker** gebruiken. Stel de run-opdracht in op `npm start` en voeg dezelfde Secrets toe aan de publicatie. Laat één instantie actief om dubbele meldingen te voorkomen. Bewaar het statusbestand en de bijbehorende `.market.json`- en `.dm.json`-bestanden op blijvende opslag voor behoud van de voortgang, grafiekhistorie, totalen, kanaalkeuze en DM-voorkeuren. Kies bij een andere wallet een nieuw `STATE_FILE` en stel daarna het kanaal opnieuw in. [Replit-documentatie](https://docs.replit.com/features/publishing/deployment-types)
 
-## Markt in Discord
+## Kanalen en commando’s
 
-- **`/markt kanaal`** plaatst een overzichtsbericht in het gekozen kanaal en stuurt nieuwe trademeldingen naar dat kanaal. Zolang de bot draait, werkt hij het vaste overzicht ongeveer iedere minuut bij, ook zonder nieuwe trades. De embed toont wanneer dit voor het laatst is gebeurd. Als het bericht is verwijderd, maakt de bot het opnieuw aan in hetzelfde kanaal.
-- **`/markt overzicht`** geeft je in het ingestelde kanaal een persoonlijke momentopname met grafiek en een link naar het vaste overzicht. Het commando probeert het vaste bericht ook meteen bij te werken.
-- **`/markt grafiek`** geeft je alleen de grafiek van het cumulatieve SOL-resultaat, over maximaal de laatste 30 dagen. De tijdas gebruikt UTC. De bot groepeert resultaten per kwartier en gebruikt het laatst gemeten saldo van dat kwartier. Bij een upgrade begint de grafiek met het al bekende totaal, omdat de vorige versie alleen totalen bewaarde.
-- De totalen beginnen bij de eerste start van de versie met **Markt**. De bot telt alleen trades met een berekenbaar gerealiseerd SOL-resultaat mee. De eurobedragen zijn een actuele waardering van die SOL-totalen. De bot haalt de SOL/EUR-spotkoers op bij Coinbase, met maximaal één aanvraag per minuut. Het overzicht toont wanneer de koers is opgehaald. Bij een storing toont de bot maximaal tien minuten de laatst bekende koers en blijft hij SOL-bedragen tonen. [Coinbase-spotkoers](https://docs.cdp.coinbase.com/coinbase-business/track-apis/prices#get-spot-price)
+- **`#live-transacties`** ontvangt alle gefinaliseerde transacties die de RPC voor het ingestelde walletadres teruggeeft. Herkende swaps krijgen een trade-embed. Andere wallettransacties krijgen een neutrale melding met een link naar Solscan.
+- **`#tradingresultaten`** bevat één vast overzicht met winst, verlies, netto in SOL en euro en de cumulatieve grafiek in SOL. De bot controleert ongeveer elke vijf seconden op nieuwe resultaten en ververst het vaste bericht ook ongeveer elke minuut zonder nieuwe trades. De grafiek toont maximaal 30 dagen op een UTC-tijdas. **`/resultaten`** opent het vaste bericht. **`/grafiek`** geeft in dit kanaal alleen de grafiek.
+- **`#halfuur-recaps`** krijgt elk afgerond halfuur een eigen overzicht. Je ziet alle herkende uitgevoerde swaps, aantallen winstgevend, verliesgevend, quitte en zonder vastgesteld resultaat, mislukte pogingen en de winst-, verlies- en nettobedragen. De bot wacht ongeveer anderhalve minuut na het einde van het blok op Solana-finalisatie. Later ontvangen trades kunnen een bestaand recapbericht bijwerken. **`/recaps`** verwijst naar het kanaal.
+- Gerealiseerde winst en verlies tellen alleen mee als de bot het SOL-resultaat kan berekenen. Tijdblokken worden ingedeeld op de tijd van de transactie. Eerdere trades van vóór deze versie worden niet achteraf in recaps geplaatst. De eurobedragen gebruiken de SOL/EUR-spotkoers van Coinbase. [Coinbase-spotkoers](https://docs.cdp.coinbase.com/coinbase-business/track-apis/prices#get-spot-price)
 
 ## DM-meldingen
 
-- **`/subscribe`** zet meldingen aan voor je eigen Discord-account. Gebruik dit in een server die je met de bot deelt.
-- **`/unsubscribe`** stopt je DM-meldingen, ook als jouw ID in `DISCORD_USER_IDS` staat. De bot bewaart je keuze na een herstart. Kanaalmeldingen lopen door.
+- **`/dm-aan`** zet meldingen aan voor je eigen Discord-account. Gebruik dit in een server die je met de bot deelt.
+- **`/dm-uit`** stopt je DM-meldingen, ook als jouw ID in `DISCORD_USER_IDS` staat. De bot bewaart je keuze na een herstart. Kanaalmeldingen lopen door.
 
 ## Wanneer verschijnt er winst of verlies?
 

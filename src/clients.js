@@ -37,7 +37,7 @@ async function request(service, url, { headers, body, method = body === undefine
   }
 }
 
-function interactionPayload(data, file) {
+function messagePayload(data, file) {
   const payload = { allowed_mentions: { parse: [] }, ...data };
   if (!file) return payload;
   const form = new FormData();
@@ -69,27 +69,31 @@ export function createDiscord(token) {
   const api = (path, body, method, authenticated = true) => request('Discord', `https://discord.com/api/v10${path}`, {
     headers: authenticated ? { Authorization: `Bot ${token}` } : {}, body, method,
   });
-  const payload = embed => ({ embeds: [embed], allowed_mentions: { parse: [] } });
-  function sendChannel(channel, embed, deliveryKey) {
-    const body = payload(embed);
+  function sendChannel(channel, embed, deliveryKey, file) {
+    const body = { embeds: [embed] };
     if (deliveryKey) {
       body.nonce = createHash('sha256').update(`${deliveryKey}/${channel}`).digest('hex').slice(0, 25);
       body.enforce_nonce = true;
     }
-    return api(`/channels/${channel}/messages`, body);
+    return api(`/channels/${channel}/messages`, messagePayload(body, file));
   }
   return {
     identify: () => api('/users/@me'),
     gateway: () => api('/gateway/bot'),
     registerCommand: (app, command) => api(`/applications/${app}/commands`, command),
+    listCommands: app => api(`/applications/${app}/commands`),
+    deleteCommand: (app, command) => api(`/applications/${app}/commands/${command}`, undefined, 'DELETE'),
+    guildChannels: guild => api(`/guilds/${guild}/channels`),
+    createChannel: (guild, channel) => api(`/guilds/${guild}/channels`, channel),
     channelInfo: channel => api(`/channels/${channel}`),
     sendChannel,
-    editChannel: (channel, message, embed) => api(`/channels/${channel}/messages/${message}`, payload(embed), 'PATCH'),
+    editChannel: (channel, message, embed, file) =>
+      api(`/channels/${channel}/messages/${message}`, messagePayload({ embeds: [embed] }, file), 'PATCH'),
     interactionResponse: (interaction, type, data) =>
       api(`/interactions/${interaction.id}/${interaction.token}/callback`, { type, data }, 'POST', false),
     editInteraction: (interaction, data, file) =>
       api(`/webhooks/${interaction.application_id}/${interaction.token}/messages/@original`,
-        interactionPayload(data, file), 'PATCH', false),
+        messagePayload(data, file), 'PATCH', false),
     async send(userId, embed, deliveryKey) {
       let channel = channels.get(userId);
       if (!channel) {

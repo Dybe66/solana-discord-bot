@@ -4,10 +4,30 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { loadConfig } from './config.js';
 import { createDiscord, createSolana } from './clients.js';
 import { runGateway } from './gateway.js';
-import { emptyTotals, marketCommand, openMarket, runMarketRefresh } from './market.js';
+import { emptyTotals, marketCommands, openMarket, runMarketRefresh } from './market.js';
 import { createPriceFeed } from './prices.js';
 import { openSubscriptions, subscriptionCommands } from './subscriptions.js';
 import { openWatcher } from './watcher.js';
+
+async function registerCommands(discord, applicationId) {
+  for (const command of [...marketCommands, ...subscriptionCommands]) {
+    await discord.registerCommand(applicationId, command);
+  }
+  const retired = new Set(['markt', 'subscribe', 'unsubscribe']);
+  const existing = await discord.listCommands(applicationId).catch(error => {
+    console.warn(`Oude slashcommando’s konden niet worden opgehaald: ${error.message}`);
+    return [];
+  });
+  for (const command of existing) {
+    if (command.type === 1 && retired.has(command.name)) {
+      try {
+        await discord.deleteCommand(applicationId, command.id);
+      } catch (error) {
+        if (error.status !== 404) console.warn(`Oud slashcommando /${command.name}: ${error.message}`);
+      }
+    }
+  }
+}
 
 async function main() {
   if (!process.argv.includes('--test-dm') && typeof globalThis.WebSocket !== 'function') {
@@ -60,7 +80,7 @@ async function main() {
     }
   };
   const market = await openMarket(`${config.stateFile}.market.json`, discord, getTotals, getQuote);
-  await Promise.all([marketCommand, ...subscriptionCommands].map(command => discord.registerCommand(identity.id, command)));
+  await registerCommands(discord, identity.id);
   const interaction = async event => {
     if (!await subscriptions.interaction(event)) await market.interaction(event);
   };
@@ -76,7 +96,8 @@ async function main() {
   while (!stop.signal.aborted) {
     try {
       watcher ??= await openWatcher(config, solana, discord, {
-        channelIds: market.channelIds, getQuote, getRecipients: subscriptions.recipients,
+        channelIds: market.channelIds, transactionChannelIds: market.transactionChannelIds,
+        getQuote, getRecipients: subscriptions.recipients,
       });
       await watcher.poll();
       errors = 0;

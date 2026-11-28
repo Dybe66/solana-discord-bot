@@ -1,6 +1,7 @@
 import { readFile } from 'node:fs/promises';
-import { createEmbed } from './embeds.js';
+import { createEmbed, createTransactionEmbed } from './embeds.js';
 import { emptyTotals, recordResult } from './market.js';
+import { recordActivity } from './recaps.js';
 import { saveJson } from './state.js';
 import { startHistory } from './timeline.js';
 import { evaluateTrade } from './trades.js';
@@ -8,7 +9,8 @@ import { evaluateTrade } from './trades.js';
 const PAGE_SIZE = 100;
 
 export async function openWatcher({ wallet, stateFile, recipients }, solana, discord, {
-  log = console, channelIds = () => [], getQuote = async () => null, getRecipients = () => recipients,
+  log = console, channelIds = () => [], transactionChannelIds = () => [],
+  getQuote = async () => null, getRecipients = () => recipients,
 } = {}) {
   let state;
   try {
@@ -92,11 +94,10 @@ export async function openWatcher({ wallet, stateFile, recipients }, solana, dis
         const tx = await solana.transaction(entry.signature);
         if (!tx) throw new Error(`Transactiedetails nog onbeschikbaar voor ${entry.signature}.`);
         const trade = evaluateTrade(tx, wallet, state.positions);
+        const time = Number.isFinite(entry.blockTime) ? entry.blockTime * 1000 : Date.now();
         if (trade) {
-          if (trade.pnl !== undefined) {
-            const time = Number.isFinite(entry.blockTime) ? entry.blockTime * 1000 : Date.now();
-            recordResult(state.totals, trade.pnl, time);
-          }
+          recordActivity(state.totals, trade, time);
+          if (trade.pnl !== undefined) recordResult(state.totals, trade.pnl, time);
           const channels = channelIds();
           const users = getRecipients();
           if (users.length || channels.length) {
@@ -105,6 +106,13 @@ export async function openWatcher({ wallet, stateFile, recipients }, solana, dis
               signature: entry.signature,
               embed: createEmbed(trade, entry, wallet, state.lastLines, quote),
               users: [...users], channels,
+            };
+          }
+        } else {
+          const channels = transactionChannelIds();
+          if (channels.length) {
+            state.pending = {
+              signature: entry.signature, embed: createTransactionEmbed(tx, entry, wallet), users: [], channels,
             };
           }
         }

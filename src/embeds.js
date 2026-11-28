@@ -92,3 +92,20 @@ export function createEmbed(trade, entry, wallet, lastLines, quote) {
     ...(entry.blockTime ? { timestamp: new Date(entry.blockTime * 1000).toISOString() } : {}),
   };
 }
+
+export function createTransactionEmbed(tx, entry, wallet) {
+  const failed = Boolean(tx.meta?.err ?? entry.err);
+  const index = tx.transaction?.message?.accountKeys?.findIndex(key => key.pubkey === wallet) ?? -1;
+  const before = tx.meta?.preBalances?.[index];
+  const after = tx.meta?.postBalances?.[index];
+  const description = Number.isSafeInteger(before) && Number.isSafeInteger(after)
+    ? `SOL-beweging van het walletadres: ${formatAmount(BigInt(after) - BigInt(before))} SOL.`
+    : 'Open Solscan voor de transactiedetails.';
+  return {
+    title: failed ? '⚠️ Wallettransactie mislukt' : '🔗 Wallettransactie',
+    description, color: failed ? 0xe67e22 : 0x5865f2,
+    url: `https://solscan.io/tx/${entry.signature}`,
+    footer: { text: `Solana · slot ${entry.slot}` },
+    ...(entry.blockTime ? { timestamp: new Date(entry.blockTime * 1000).toISOString() } : {}),
+  };
+}
