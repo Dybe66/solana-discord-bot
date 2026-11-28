@@ -5,7 +5,7 @@
   "type": "module",
   "engines": { "node": ">=22" },
   "scripts": {
-    "start": "node src/index.js",
+    "start": "node --experimental-websocket src/index.js",
     "test-dm": "node src/index.js --test-dm"
   }
 }

@@ -9,6 +9,9 @@ import { createPriceFeed } from './prices.js';
 import { openWatcher } from './watcher.js';
 
 async function main() {
+  if (!process.argv.includes('--test-dm') && typeof globalThis.WebSocket !== 'function') {
+    throw new Error('WebSocket ontbreekt. Start de monitoring met npm start of gebruik Node.js 22 of hoger.');
+  }
   const config = loadConfig();
   const discord = createDiscord(config.token);
   const identity = await discord.identify();
