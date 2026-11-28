@@ -1,0 +1,176 @@
+import { readFile } from 'node:fs/promises';
+import { formatAmount } from './embeds.js';
+import { describeQuote, formatEur } from './prices.js';
+import { saveJson } from './state.js';
+
+const CHANNEL_TYPES = [0, 5]; // Tekst- en aankondigingskanalen.
+const MANAGE_GUILD = 1n << 5n;
+const ADMINISTRATOR = 1n << 3n;
+const EPHEMERAL = 64;
+const HOUR = 3600000;
+
+export const marketCommand = {
+  name: 'markt',
+  description: 'Kies het aankondigingskanaal of bekijk het SOL-resultaat.',
+  integration_types: [0],
+  contexts: [0],
+  options: [
+    {
+      type: 1, name: 'kanaal', description: 'Stel het aankondigingskanaal in voor deze server.',
+      options: [{
+        type: 7, name: 'kanaal', description: 'Kanaal voor trades en het marktoverzicht.',
+        required: true, channel_types: CHANNEL_TYPES,
+      }],
+    },
+    { type: 1, name: 'overzicht', description: 'Bekijk de gerealiseerde winst en het verlies.' },
+  ],
+};
+
+export function emptyTotals(since = Date.now()) {
+  return { since, gains: '0', losses: '0', wins: 0, lossesCount: 0, even: 0 };
+}
+
+export function recordResult(totals, pnl) {
+  if (pnl > 0n) {
+    totals.gains = String(BigInt(totals.gains) + pnl);
+    totals.wins++;
+  } else if (pnl < 0n) {
+    totals.losses = String(BigInt(totals.losses) + pnl);
+    totals.lossesCount++;
+  } else {
+    totals.even++;
+  }
+}
+
+export function marketEmbed(totals, quote) {
+  const gains = BigInt(totals.gains);
+  const losses = BigInt(totals.losses);
+  const net = gains + losses;
+  const amount = value => `${formatAmount(value)} SOL\n${formatEur(value, quote)}`;
+  return {
+    title: '📊 Markt · gerealiseerd resultaat',
+    color: net > 0n ? 0x2ecc71 : net < 0n ? 0xe74c3c : 0x5865f2,
+    description: `Bijgehouden sinds <t:${Math.floor(totals.since / 1000)}:d>. Eurobedragen gebruiken de getoonde SOL/EUR-koers.`,
+    fields: [
+      { name: 'Nettoresultaat', value: amount(net), inline: true },
+      { name: 'Totale winst', value: amount(gains), inline: true },
+      { name: 'Totaal verlies', value: amount(losses), inline: true },
+      { name: 'Afgesloten resultaten', value: `${totals.wins} winst · ${totals.lossesCount} verlies · ${totals.even} quitte` },
+      { name: 'SOL/EUR-koers', value: describeQuote(quote) },
+    ],
+    footer: { text: 'Gerealiseerd resultaat van herkende SOL-trades' },
+  };
+}
+
+export async function openMarket(path, discord, getTotals, getQuote, log = console) {
+  let guilds = {};
+  try {
+    guilds = JSON.parse(await readFile(path, 'utf8'));
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw error;
+  }
+  let queue = Promise.resolve();
+  let cacheKey;
+  const retryAfter = new Map();
+  const reportedError = new Set();
+
+  function serialize(action) {
+    const next = queue.then(action);
+    queue = next.catch(() => {});
+    return next;
+  }
+  async function snapshot(totals) {
+    return marketEmbed(totals ?? await getTotals(), await getQuote());
+  }
+
+  function setChannel(guildId, channelId) {
+    return serialize(async () => {
+      const embed = await snapshot();
+      let messageId = guilds[guildId]?.channelId === channelId ? guilds[guildId].messageId : undefined;
+      if (messageId) {
+        try {
+          await discord.editChannel(channelId, messageId, embed);
+        } catch (error) {
+          if (error.code !== 10008) throw error;
+          messageId = undefined;
+        }
+      }
+      messageId ??= (await discord.sendChannel(channelId, embed)).id;
+      const next = { ...guilds, [guildId]: { channelId, messageId } };
+      await saveJson(path, next);
+      guilds = next;
+      cacheKey = undefined;
+      retryAfter.delete(guildId);
+      reportedError.delete(guildId);
+      return messageId;
+    });
+  }
+
+  async function refresh(totals) {
+    if (!Object.keys(guilds).length) return;
+    return serialize(async () => {
+      const embed = await snapshot(totals);
+      const key = JSON.stringify(embed);
+      const now = Date.now();
+      const retryDue = [...retryAfter.values()].some(time => time <= now);
+      if (key === cacheKey && !retryDue) return;
+      cacheKey = key;
+      for (const [guildId, { channelId, messageId }] of Object.entries(guilds)) {
+        if ((retryAfter.get(guildId) ?? 0) > now) continue;
+        try {
+          await discord.editChannel(channelId, messageId, embed);
+          retryAfter.delete(guildId);
+          reportedError.delete(guildId);
+        } catch (error) {
+          if (!reportedError.has(guildId)) log.warn(`Marktoverzicht in kanaal ${channelId}: ${error.message}. Kies zo nodig opnieuw /markt kanaal.`);
+          reportedError.add(guildId);
+          retryAfter.set(guildId, now + ([403, 404].includes(error.status) ? HOUR : 60000));
+        }
+      }
+    });
+  }
+
+  async function interaction(event) {
+    if (event.type !== 2 || event.data?.name !== marketCommand.name || !event.guild_id) return;
+    const option = event.data.options?.[0];
+    const permissions = BigInt(event.member?.permissions ?? 0);
+    if (option?.name === 'kanaal' && !(permissions & (MANAGE_GUILD | ADMINISTRATOR))) {
+      return discord.interactionResponse(event, 4, {
+        flags: EPHEMERAL, content: 'Je hebt de Discord-machtiging Server beheren nodig om het kanaal te kiezen.',
+      });
+    }
+    await discord.interactionResponse(event, 5, { flags: EPHEMERAL });
+    try {
+      if (option?.name === 'kanaal') {
+        const channelId = option.options?.find(item => item.name === 'kanaal')?.value;
+        const channel = channelId && await discord.channelInfo(channelId);
+        if (!channel || channel.guild_id !== event.guild_id || !CHANNEL_TYPES.includes(channel.type)) {
+          return await discord.editInteraction(event, { content: 'Kies een tekst- of aankondigingskanaal van deze server.' });
+        }
+        const messageId = await setChannel(event.guild_id, channelId);
+        const url = `https://discord.com/channels/${event.guild_id}/${channelId}/${messageId}`;
+        return await discord.editInteraction(event, { content: `Trades gaan naar <#${channelId}>. [Open het marktoverzicht](${url}).` });
+      }
+      const selected = guilds[event.guild_id];
+      if (!selected) {
+        return await discord.editInteraction(event, { content: 'Stel eerst het aankondigingskanaal in met `/markt kanaal`.' });
+      }
+      if ((event.channel_id ?? event.channel?.id) !== selected.channelId) {
+        return await discord.editInteraction(event, { content: `Bekijk het marktoverzicht in <#${selected.channelId}>.` });
+      }
+      return await discord.editInteraction(event, { embeds: [await snapshot()] });
+    } catch (error) {
+      log.warn(`/markt: ${error.message}`);
+      const content = error.status === 403
+        ? 'De bot mist toegang tot dat kanaal. Geef hem Kanaal bekijken, Berichten verzenden en Links insluiten.'
+        : 'Het marktoverzicht kon niet worden bijgewerkt. Controleer de Replit-console en probeer het opnieuw.';
+      await discord.editInteraction(event, { content });
+    }
+  }
+
+  return {
+    channelIds: () => [...new Set(Object.values(guilds).map(guild => guild.channelId))],
+    refresh,
+    interaction,
+  };
+}

@@ -1,0 +1,11 @@
+{
+  "name": "solana-wallet-discord-alerts",
+  "version": "2.0.0",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=22" },
+  "scripts": {
+    "start": "node src/index.js",
+    "test-dm": "node src/index.js --test-dm"
+  }
+}

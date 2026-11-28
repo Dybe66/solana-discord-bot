@@ -1,0 +1,89 @@
+import { randomUUID } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { loadConfig } from './config.js';
+import { createDiscord, createSolana } from './clients.js';
+import { runGateway } from './gateway.js';
+import { emptyTotals, marketCommand, openMarket } from './market.js';
+import { createPriceFeed } from './prices.js';
+import { openWatcher } from './watcher.js';
+
+async function main() {
+  const config = loadConfig();
+  const discord = createDiscord(config.token);
+  const identity = await discord.identify();
+  console.log(`Discord-bot: ${identity.username}`);
+
+  if (process.argv.includes('--test-dm')) {
+    if (!config.recipients.length) throw new Error('Stel DISCORD_USER_IDS in om een test-DM te versturen.');
+    const key = randomUUID();
+    let failed = false;
+    for (const user of config.recipients) {
+      try {
+        await discord.send(user, {
+          title: '✅ Testmelding · Solana-wallet',
+          description: `DM-ontvangst werkt. De ingestelde wallet is \`${config.wallet}\`.`,
+          color: 0x2ecc71,
+          url: `https://solscan.io/account/${config.wallet}`,
+        }, key);
+        console.log(`Test-DM verstuurd aan ${user}.`);
+      } catch (error) {
+        failed = true;
+        const reason = error.code === 50278 ? ' De bot en de ontvanger delen geen Discord-server.' : '';
+        console.error(`Test-DM mislukt voor ${user}. ${error.message}.${reason}`);
+      }
+    }
+    process.exitCode = failed ? 1 : 0;
+    return;
+  }
+
+  const stop = new AbortController();
+  process.once('SIGINT', () => stop.abort());
+  process.once('SIGTERM', () => stop.abort());
+  const solana = createSolana(config.rpcUrl, config.wallet);
+  const getQuote = createPriceFeed();
+  const initialTotals = emptyTotals();
+  const getTotals = async () => {
+    try {
+      const state = JSON.parse(await readFile(config.stateFile, 'utf8'));
+      if (state.wallet !== config.wallet) throw new Error('Kies een nieuw STATE_FILE voor deze wallet.');
+      return state.totals ?? initialTotals;
+    } catch (error) {
+      if (error.code === 'ENOENT') return initialTotals;
+      throw error;
+    }
+  };
+  const market = await openMarket(`${config.stateFile}.market.json`, discord, getTotals, getQuote);
+  await discord.registerCommand(identity.id, marketCommand);
+  const gateway = runGateway(discord, config.token, market.interaction, stop.signal).catch(error => {
+    console.error(error.message);
+    process.exitCode = 1;
+    stop.abort();
+  });
+  console.log(`Wallet: ${config.wallet} · ${config.recipients.length} DM-ontvanger(s)`);
+  let watcher;
+  let errors = 0;
+  while (!stop.signal.aborted) {
+    try {
+      watcher ??= await openWatcher(config, solana, discord, { channelIds: market.channelIds, getQuote });
+      await watcher.poll();
+      await market.refresh(await getTotals());
+      errors = 0;
+    } catch (error) {
+      // Herlees de laatst opgeslagen status, ook als de vorige schrijfactie mislukte.
+      watcher = undefined;
+      console.error(error.message);
+      errors = Math.min(errors + 1, 5);
+    }
+    const delay = errors ? Math.max(config.interval, Math.min(120000, 3000 * 2 ** errors)) : config.interval;
+    await sleep(delay, undefined, { signal: stop.signal }).catch(error => {
+      if (error.name !== 'AbortError') throw error;
+    });
+  }
+  await gateway;
+}
+
+main().catch(error => {
+  console.error(error.message);
+  process.exitCode = 1;
+});
