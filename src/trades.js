@@ -1,6 +1,16 @@
 const WSOL = 'So11111111111111111111111111111111111111112';
 const SWAP_LOG = /^Program log: Instruction: (?:Swap\w*|Buy(?:Exact\w*)?|Sell(?:Exact\w*)?|(?:SharedAccounts)?(?:ExactOut)?Route(?:WithTokenLedger)?V?\d*)$/i;
 
+export const resultReasons = {
+  missingBalances: 'De Solana-RPC gaf de tokensaldi vóór of na deze swap niet door.',
+  multipleAccounts: 'Meerdere tokenrekeningen veranderden. De bot kan hier geen afzonderlijke SOL-positie koppelen.',
+  noSolLeg: 'De bot kon geen eenduidige SOL-aankoop of -verkoop uit deze route halen.',
+  noBuy: 'De bijbehorende aankoop ontbreekt in de bijgehouden transacties.',
+  changedPosition: 'Het tokensaldo wijkt af van de bijgehouden positie. De oorspronkelijke kostprijs is daardoor onzeker.',
+  inventory: 'Er stond al een onbekende positie op deze tokenrekening. Daardoor ontbreekt de volledige kostprijs.',
+  waitingForSale: 'Dit is een aankoop. Het gerealiseerde resultaat volgt bij een gekoppelde verkoop.',
+};
+
 function isSwap(log) {
   if (SWAP_LOG.test(log)) return true;
   const rayLog = /^Program log: ray_log: ([\w+/=]+)$/.exec(log);
@@ -73,7 +83,8 @@ export function evaluateTrade(tx, wallet, positions) {
   }
   if (!Array.isArray(meta.preTokenBalances) || !Array.isArray(meta.postTokenBalances)) {
     for (const { pubkey } of keys) delete positions[pubkey];
-    return swapCount && keys[walletIndex].signer ? { kind: 'unknown', fee, changes: [] } : null;
+    return swapCount && keys[walletIndex].signer
+      ? { kind: 'unknown', fee, changes: [], reason: 'missingBalances' } : null;
   }
 
   const instructions = [
@@ -99,17 +110,21 @@ export function evaluateTrade(tx, wallet, positions) {
   if (swapCount >= 2 && !changes.length && flow.incoming && flow.outgoing) {
     return { ...result, kind: 'closed', pnl: sol };
   }
-  if (changedRows.length !== 1) return result;
+  if (changedRows.length !== 1) {
+    return { ...result, reason: changedRows.length > 1 ? 'multipleAccounts' : 'noSolLeg' };
+  }
   const row = changedRows[0];
   const samePosition = previous?.mint === row.mint && BigInt(previous.amount) === row.before;
   if (row.after > row.before && sol + fee < 0n && (flow.outgoing || !flow.incoming)) {
-    if (row.before === 0n || samePosition) {
+    const knownCost = row.before === 0n || samePosition;
+    if (knownCost) {
       const cost = (samePosition ? BigInt(previous.cost) : 0n) - sol;
       positions[row.address] = { mint: row.mint, amount: String(row.after), cost: String(cost) };
     }
-    return { ...result, kind: 'open' };
+    return { ...result, kind: 'open', reason: knownCost ? 'waitingForSale' : 'inventory' };
   }
-  if (row.after < row.before && (sol + fee > 0n || flow.incoming) && samePosition) {
+  if (row.after < row.before && (sol + fee > 0n || flow.incoming)) {
+    if (!samePosition) return { ...result, reason: previous ? 'changedPosition' : 'noBuy' };
     const cost = BigInt(previous.cost);
     const soldCost = cost * (row.before - row.after) / row.before;
     if (row.after > 0n) {
@@ -117,5 +132,5 @@ export function evaluateTrade(tx, wallet, positions) {
     }
     return { ...result, kind: 'closed', pnl: sol - soldCost };
   }
-  return result;
+  return { ...result, reason: 'noSolLeg' };
 }

@@ -1,6 +1,7 @@
 import { readFile } from 'node:fs/promises';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { renderChart } from './chart.js';
+import { formatEuroCents } from './daily.js';
 import { formatAmount } from './embeds.js';
 import { describeQuote, formatEur } from './prices.js';
 import { publishRecaps, recapBlock } from './recaps.js';
@@ -50,7 +51,7 @@ export function marketEmbed(totals, quote, updatedAt = Date.now()) {
   const losses = BigInt(totals.losses);
   const net = gains + losses;
   const amount = value => `${formatAmount(value)} SOL\n${formatEur(value, quote)}`;
-  return {
+  const embed = {
     title: '📊 Live tradingresultaten',
     color: net > 0n ? 0x2ecc71 : net < 0n ? 0xe74c3c : 0x5865f2,
     description: `Bijgehouden sinds <t:${Math.floor(totals.since / 1000)}:d> · bijgewerkt <t:${Math.floor(updatedAt / 1000)}:R>`,
@@ -64,6 +65,15 @@ export function marketEmbed(totals, quote, updatedAt = Date.now()) {
     ],
     footer: { text: 'Grafiek in SOL · tijdas in UTC · maximaal 30 dagen' },
   };
+  if (totals.historicalEuro?.valued) {
+    const euros = totals.historicalEuro;
+    const closed = totals.wins + totals.lossesCount + totals.even;
+    embed.fields.push({
+      name: 'Netto EUR bij verwerking',
+      value: `${formatEuroCents(BigInt(euros.netCents))} · koers beschikbaar voor ${euros.valued} van ${closed} resultaten.`,
+    });
+  }
+  return embed;
 }
 
 function chartAttachment(totals) {
@@ -84,7 +94,7 @@ function permissionHelp(event) {
   return `De bot mist rechten. Geef hem **Kanalen beheren**, **Kanaal bekijken**, **Berichten verzenden**, **Links insluiten** en **Bestanden bijvoegen**, en voer daarna opnieuw \`/setup\` uit. [Open Discord-installatie](${url}).`;
 }
 
-export async function openMarket(path, discord, getTotals, getQuote, log = console) {
+export async function openMarket(path, discord, getTotals, getQuote, log = console, { onDelivery = () => {} } = {}) {
   let guilds = {};
   try {
     guilds = JSON.parse(await readFile(path, 'utf8'));
@@ -139,6 +149,7 @@ export async function openMarket(path, discord, getTotals, getQuote, log = conso
       await deliver();
     }
     if (messageId !== settings.messageId) await updateGuild(guildId, { ...settings, messageId });
+    onDelivery(Date.now());
     return { messageId, missingGraphPermission };
   }
 
@@ -271,6 +282,11 @@ export async function openMarket(path, discord, getTotals, getQuote, log = conso
   }
 
   return {
+    canView(event) {
+      const settings = guilds[event.guild_id];
+      const channel = settings?.resultsChannelId ?? settings?.channelId;
+      return Boolean(channel && (event.channel_id ?? event.channel?.id) === channel);
+    },
     channelIds: () => [...new Set(Object.values(guilds).map(guild => guild.tradesChannelId ?? guild.channelId).filter(Boolean))],
     transactionChannelIds: () => [...new Set(Object.values(guilds).map(guild => guild.tradesChannelId).filter(Boolean))],
     refresh,

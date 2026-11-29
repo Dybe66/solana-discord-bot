@@ -1,14 +1,21 @@
 import { formatAmount } from './embeds.js';
 import { describeQuote, formatEur } from './prices.js';
+import { resultReasons } from './trades.js';
 
 const HALF_HOUR = 30 * 60000;
 const FINALIZATION_GRACE = 90000;
 const RETENTION = 7 * 86400000;
 
 export const recapBlock = time => Math.floor(time / HALF_HOUR) * HALF_HOUR;
+export const latestRecapBlock = time => recapBlock(time - FINALIZATION_GRACE) - HALF_HOUR;
+export const nextRecapBlock = start => start + HALF_HOUR;
 
 function emptyBlock() {
   return { swaps: 0, wins: 0, losses: 0, even: 0, unknown: 0, failed: 0, gains: '0', lost: '0' };
+}
+
+export function recapForBlock(totals, start) {
+  return totals.recaps?.[start] ?? emptyBlock();
 }
 
 export function recordActivity(totals, trade, time, now = Date.now()) {
@@ -27,6 +34,10 @@ export function recordActivity(totals, trade, time, now = Date.now()) {
     if (trade.pnl === undefined) {
       block.unknown++;
       totals.activity.unknown++;
+      if (trade.reason && resultReasons[trade.reason]) {
+        block.reasons ??= {};
+        block.reasons[trade.reason] = (block.reasons[trade.reason] ?? 0) + 1;
+      }
     } else if (trade.pnl > 0n) {
       block.wins++;
       block.gains = String(BigInt(block.gains) + trade.pnl);
@@ -45,7 +56,7 @@ export function recapEmbed(start, counts, quote) {
   const losses = BigInt(counts.lost);
   const net = gains + losses;
   const amount = value => `${formatAmount(value)} SOL\n${formatEur(value, quote)}`;
-  return {
+  const embed = {
     title: '🕒 Tradingrecap · 30 minuten',
     description: `<t:${start / 1000}:D> · <t:${start / 1000}:t>–<t:${(start + HALF_HOUR) / 1000}:t>`,
     color: net > 0n ? 0x2ecc71 : net < 0n ? 0xe74c3c : 0x5865f2,
@@ -62,14 +73,21 @@ export function recapEmbed(start, counts, quote) {
       { name: 'SOL/EUR-koers van dit recapbericht', value: describeQuote(quote) },
     ],
   };
+  const reasons = Object.entries(counts.reasons ?? {}).sort((a, b) => b[1] - a[1])
+    .filter(([reason]) => resultReasons[reason]).slice(0, 4);
+  if (reasons.length) embed.fields.push({
+    name: 'Meest voorkomende redenen zonder resultaat',
+    value: reasons.map(([reason, count]) => `**${count}×** ${resultReasons[reason]}`).join('\n'),
+  });
+  return embed;
 }
 
 export async function publishRecaps(discord, channel, tracker, totals, getQuote, save, now = Date.now()) {
   const oldest = recapBlock(now - RETENTION);
-  const lastClosed = recapBlock(now - FINALIZATION_GRACE) - HALF_HOUR;
+  const lastClosed = latestRecapBlock(now);
   let next = Math.max(tracker.next, oldest);
   const posts = Object.fromEntries(Object.entries(tracker.posts).filter(([start]) => Number(start) >= oldest));
-  const data = start => totals.recaps?.[start] ?? emptyBlock();
+  const data = start => recapForBlock(totals, start);
 
   // Update published blocks when a delayed RPC response brings in another swap.
   for (const [key, post] of Object.entries(posts)) {

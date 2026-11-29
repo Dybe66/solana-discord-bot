@@ -1,5 +1,6 @@
 import { randomInt } from 'node:crypto';
 import { describeQuote, formatEur } from './prices.js';
+import { resultReasons } from './trades.js';
 
 const styles = {
   win: {
@@ -84,6 +85,9 @@ export function createEmbed(trade, entry, wallet, lastLines, quote) {
     fields.push({ name: 'Tokenbewegingen', value: rows.join('\n') });
   }
   if (trade.pnl !== undefined) fields.push({ name: 'SOL/EUR-koers', value: describeQuote(quote) });
+  if (trade.reason && resultReasons[trade.reason]) {
+    fields.push({ name: 'Waarom ontbreekt het resultaat?', value: resultReasons[trade.reason] });
+  }
   return {
     title, color, description: lines[selected],
     url: `https://solscan.io/tx/${entry.signature}`,

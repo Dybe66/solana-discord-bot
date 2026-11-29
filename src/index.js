@@ -3,14 +3,17 @@ import { readFile } from 'node:fs/promises';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { loadConfig } from './config.js';
 import { createDiscord, createSolana } from './clients.js';
+import { createDailyHandler, dagCommand } from './daily.js';
 import { runGateway } from './gateway.js';
 import { emptyTotals, marketCommands, openMarket, runMarketRefresh } from './market.js';
 import { createPriceFeed } from './prices.js';
+import { openRecapDms } from './recap-dms.js';
+import { createStatusMonitor, statusCommand } from './status.js';
 import { openSubscriptions, subscriptionCommands } from './subscriptions.js';
 import { openWatcher } from './watcher.js';
 
 async function registerCommands(discord, applicationId) {
-  for (const command of [...marketCommands, ...subscriptionCommands]) {
+  for (const command of [...marketCommands, ...subscriptionCommands, statusCommand, dagCommand]) {
     await discord.registerCommand(applicationId, command);
   }
   const retired = new Set(['markt', 'subscribe', 'unsubscribe']);
@@ -41,7 +44,7 @@ async function main() {
 
   if (process.argv.includes('--test-dm')) {
     const recipients = subscriptions.recipients();
-    if (!recipients.length) throw new Error('Er zijn geen DM-ontvangers. Gebruik /subscribe in Discord of stel DISCORD_USER_IDS in.');
+    if (!recipients.length) throw new Error('Er zijn geen DM-ontvangers. Gebruik /dm-aan in Discord of stel DISCORD_USER_IDS in.');
     const key = randomUUID();
     let failed = false;
     for (const user of recipients) {
@@ -79,10 +82,18 @@ async function main() {
       throw error;
     }
   };
-  const market = await openMarket(`${config.stateFile}.market.json`, discord, getTotals, getQuote);
+  const status = createStatusMonitor(discord, {
+    staleAfterMs: Math.max(60000, 3 * config.interval),
+    canView: event => market.canView(event),
+  });
+  const onDelivery = time => status.updateDetails({ lastDiscordAt: time });
+  const market = await openMarket(`${config.stateFile}.market.json`, discord, getTotals, getQuote, console, { onDelivery });
+  const daily = createDailyHandler(discord, getTotals, getQuote, { canView: market.canView });
+  const recapDms = await openRecapDms(`${config.stateFile}.recap-dm.json`, discord, subscriptions, getTotals, getQuote, { onDelivery });
   await registerCommands(discord, identity.id);
   const interaction = async event => {
-    if (!await subscriptions.interaction(event)) await market.interaction(event);
+    if (await subscriptions.interaction(event) || await status.interaction(event) || await daily(event)) return;
+    await market.interaction(event);
   };
   const gateway = runGateway(discord, config.token, interaction, stop.signal).catch(error => {
     console.error(error.message);
@@ -90,20 +101,29 @@ async function main() {
     stop.abort();
   });
   const marketRefresh = runMarketRefresh(market, stop.signal);
+  const recapDmRefresh = runMarketRefresh(recapDms, stop.signal, { interval: 15000 });
   console.log(`Wallet: ${config.wallet} · ${subscriptions.recipients().length} DM-ontvanger(s)`);
   let watcher;
   let errors = 0;
+  let failureStage;
   while (!stop.signal.aborted) {
+    failureStage = undefined;
     try {
       watcher ??= await openWatcher(config, solana, discord, {
         channelIds: market.channelIds, transactionChannelIds: market.transactionChannelIds,
-        getQuote, getRecipients: subscriptions.recipients,
+        getQuote, getRecipients: subscriptions.recipients, getTradeRecipients: subscriptions.tradeRecipients,
+        onStatus: details => {
+          if (details.failureStage) failureStage = details.failureStage;
+          status.updateDetails(details);
+        },
       });
       await watcher.poll();
+      status.pollSucceeded();
       errors = 0;
     } catch (error) {
       // Herlees de laatst opgeslagen status, ook als de vorige schrijfactie mislukte.
       watcher = undefined;
+      status.pollFailed(error, { failureStage: error.failureStage ?? failureStage });
       console.error(error.message);
       errors = Math.min(errors + 1, 5);
     }
@@ -112,7 +132,7 @@ async function main() {
       if (error.name !== 'AbortError') throw error;
     });
   }
-  await Promise.all([gateway, marketRefresh]);
+  await Promise.all([gateway, marketRefresh, recapDmRefresh]);
 }
 
 main().catch(error => {
